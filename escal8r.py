@@ -1315,6 +1315,30 @@ def version_in_range(version, min_ver, max_ver):
 
     return min_v <= ver <= max_v
 
+def compare_versions(ver1, ver2):
+    """Compare two version strings. Returns -1 if ver1 < ver2, 0 if equal, 1 if ver1 > ver2"""
+    def parse_version(v):
+        # Extract numeric parts, handling suffixes like 'p2' or 'rc1'
+        match = re.search(r'(\d+)\.(\d+)\.?(\d+)?([a-z])?(\d+)?', str(v))
+        if match:
+            major = int(match.group(1))
+            minor = int(match.group(2))
+            patch = int(match.group(3)) if match.group(3) else 0
+            suffix = match.group(4) if match.group(4) else ''
+            suffix_num = int(match.group(5)) if match.group(5) else 0
+            return (major, minor, patch, suffix, suffix_num)
+        return (0, 0, 0, '', 0)
+
+    v1 = parse_version(ver1)
+    v2 = parse_version(ver2)
+
+    if v1 < v2:
+        return -1
+    elif v1 > v2:
+        return 1
+    else:
+        return 0
+
 # ============================================================================
 # COLOR OUTPUT (Terminal formatting)
 # ============================================================================
@@ -1625,6 +1649,254 @@ class FileEnumerator:
                 print_finding("HIGH",
                             f"Found {len(files)} writable files in /etc",
                             f"Files: {', '.join(files[:10])}" + ("..." if len(files) > 10 else ""))
+
+        return self.results
+
+    def check_nfs_and_mounts(self):
+        """Check NFS exports and filesystem mounts"""
+        print_header("NFS & FILESYSTEM ANALYSIS")
+
+        # /etc/exports
+        exports = read_file("/etc/exports")
+        if exports:
+            print(f"{Colors.BOLD}/etc/exports:{Colors.END}\n{exports}\n")
+            self.results['nfs_exports'] = exports
+
+            # Check for no_root_squash
+            if "no_root_squash" in exports:
+                print_finding("CRITICAL", "NFS export with no_root_squash found!",
+                            "Can mount as root and create SUID binaries",
+                            "Mount the share, create SUID shell")
+
+        # /etc/fstab analysis
+        fstab = read_file("/etc/fstab")
+        if fstab:
+            self.results['fstab'] = fstab
+            print(f"{Colors.BOLD}/etc/fstab:{Colors.END}\n{fstab[:500]}\n")
+
+            # Check for credentials in fstab
+            if any(keyword in fstab.lower() for keyword in ['username=', 'password=', 'credentials=']):
+                print_finding("CRITICAL", "Credentials found in /etc/fstab!",
+                            "fstab contains authentication credentials")
+
+        # Current mounts
+        mounts = run_cmd("mount")
+        if mounts:
+            # Check for interesting mount options
+            for line in mounts.split('\n'):
+                if 'rw' in line and 'nosuid' not in line and any(path in line for path in ['/tmp', '/dev/shm', '/var/tmp']):
+                    print_finding("MEDIUM", "Writable mount without nosuid",
+                                line,
+                                "Can place SUID binaries here")
+
+        return self.results
+
+
+class LegacyAuthEnumerator:
+    """Check for legacy authentication mechanisms"""
+
+    def __init__(self):
+        self.results = {}
+
+    def check_legacy_auth(self):
+        """Check .rhosts, hosts.equiv, and other legacy auth"""
+        print_header("LEGACY AUTHENTICATION")
+
+        # hosts.equiv
+        hosts_equiv = read_file("/etc/hosts.equiv")
+        if hosts_equiv:
+            print_finding("HIGH", "/etc/hosts.equiv file found",
+                        hosts_equiv,
+                        "Legacy rsh/rlogin trust relationships")
+            self.results['hosts_equiv'] = hosts_equiv
+
+        # .rhosts files
+        print(f"{Colors.CYAN}[*] Searching for .rhosts files...{Colors.END}")
+        rhosts = run_cmd("find /home /root -name '.rhosts' 2>/dev/null", timeout=20)
+        if rhosts:
+            print_finding("HIGH", ".rhosts files found",
+                        rhosts,
+                        "Legacy authentication - may allow password-less login")
+            self.results['rhosts'] = rhosts
+
+        # .plan files
+        plan_files = run_cmd("find /home -name '.plan' 2>/dev/null", timeout=20)
+        if plan_files:
+            print(f"{Colors.CYAN}[*] Found .plan files:{Colors.END}\n{plan_files}")
+
+        return self.results
+
+
+class LogAndMailEnumerator:
+    """Enumerate log files and mail"""
+
+    def __init__(self):
+        self.results = {}
+
+    def check_logs_and_mail(self):
+        """Check accessible log and mail files"""
+        print_header("LOG FILES & MAIL")
+
+        # Check /var/log access
+        print(f"{Colors.CYAN}[*] Checking log file access...{Colors.END}")
+        log_access = run_cmd("ls -la /var/log/ 2>/dev/null | head -20")
+        if log_access:
+            print(f"{Colors.BOLD}/var/log/ contents:{Colors.END}\n{log_access}\n")
+
+            # Check for readable logs
+            readable_logs = run_cmd("find /var/log -type f -readable 2>/dev/null | head -20", timeout=20)
+            if readable_logs:
+                log_list = readable_logs.split('\n')
+                if len(log_list) > 5:
+                    print_finding("MEDIUM", f"Can read {len(log_list)} log files",
+                                "May contain sensitive information")
+
+        # Auth logs
+        auth_logs = ["/var/log/auth.log", "/var/log/secure", "/var/log/messages"]
+        for log in auth_logs:
+            if file_exists(log):
+                content = run_cmd(f"head -5 {log} 2>/dev/null")
+                if content:
+                    print_finding("MEDIUM", f"Can read {log}",
+                                "Authentication log accessible")
+
+        # Mail files
+        print(f"\n{Colors.CYAN}[*] Checking mail files...{Colors.END}")
+        mail_dir = run_cmd("ls -la /var/mail/ 2>/dev/null || ls -la /var/spool/mail/ 2>/dev/null")
+        if mail_dir:
+            print(f"{Colors.BOLD}Mail directory:{Colors.END}\n{mail_dir}\n")
+
+            # Root's mail
+            root_mail_paths = ["/var/mail/root", "/var/spool/mail/root"]
+            for mail_path in root_mail_paths:
+                if file_exists(mail_path):
+                    mail_content = run_cmd(f"head -10 {mail_path} 2>/dev/null")
+                    if mail_content:
+                        print_finding("HIGH", "Can read root's mail!",
+                                    mail_path,
+                                    "May contain passwords or sensitive info")
+
+        return self.results
+
+
+class AdditionalSoftwareEnumerator:
+    """Check for additional interesting software"""
+
+    def __init__(self):
+        self.results = {}
+
+    def check_additional_software(self):
+        """Check for Splunk, Jenkins, and other software"""
+        print_header("ADDITIONAL SOFTWARE")
+
+        software_checks = {
+            'Splunk': {
+                'paths': ['/opt/splunk', '/opt/splunkforwarder'],
+                'binary': 'splunk'
+            },
+            'Jenkins': {
+                'paths': ['/var/lib/jenkins', '/home/jenkins'],
+                'binary': 'jenkins'
+            },
+            'Ansible': {
+                'paths': ['/etc/ansible'],
+                'binary': 'ansible'
+            },
+            'Puppet': {
+                'paths': ['/etc/puppet', '/etc/puppetlabs'],
+                'binary': 'puppet'
+            },
+            'Chef': {
+                'paths': ['/etc/chef'],
+                'binary': 'chef-client'
+            },
+            'Vault': {
+                'paths': ['/etc/vault'],
+                'binary': 'vault'
+            },
+            'Logstash': {
+                'paths': ['/etc/logstash'],
+                'binary': 'logstash'
+            }
+        }
+
+        for software, config in software_checks.items():
+            # Check if binary exists
+            binary_path = run_cmd(f"which {config['binary']} 2>/dev/null")
+            if binary_path:
+                print(f"{Colors.BOLD}{software} found:{Colors.END} {binary_path}")
+                self.results[software.lower()] = binary_path
+
+            # Check for config directories
+            for path in config['paths']:
+                if file_exists(path):
+                    print(f"{Colors.CYAN}[*] {software} config directory: {path}{Colors.END}")
+
+                    # Check if readable
+                    files = run_cmd(f"ls -la {path} 2>/dev/null | head -10")
+                    if files and len(files) > 50:
+                        print_finding("MEDIUM", f"{software} configuration accessible",
+                                    path,
+                                    "May contain credentials or sensitive data")
+
+        # Check for Log4j
+        print(f"\n{Colors.CYAN}[*] Checking for Log4j...{Colors.END}")
+        log4j = run_cmd("find / -name 'log4j*.jar' 2>/dev/null | head -10", timeout=30)
+        if log4j:
+            print_finding("HIGH", "Log4j JAR files found",
+                        log4j,
+                        "Check versions for CVE-2021-44228 (Log4Shell)")
+
+        return self.results
+
+
+class TempAndCacheEnumerator:
+    """Check temporary directories and cache files"""
+
+    def __init__(self):
+        self.results = {}
+
+    def check_temp_and_cache(self):
+        """Check /tmp, /dev/shm, and cache directories"""
+        print_header("TEMPORARY FILES & CACHE")
+
+        temp_dirs = ['/tmp', '/var/tmp', '/dev/shm']
+
+        for temp_dir in temp_dirs:
+            if file_exists(temp_dir):
+                print(f"\n{Colors.BOLD}{temp_dir}:{Colors.END}")
+
+                # Check permissions
+                perms = run_cmd(f"ls -ld {temp_dir}")
+                if perms:
+                    print(perms)
+
+                # List contents
+                contents = run_cmd(f"ls -la {temp_dir} 2>/dev/null | head -20")
+                if contents and len(contents) > 100:
+                    # Count files
+                    file_count = len(contents.split('\n'))
+                    print(f"{Colors.CYAN}[*] Contains {file_count} items{Colors.END}")
+
+                    # Check for interesting files
+                    interesting = run_cmd(f"find {temp_dir} -type f -name '*.sh' -o -name '*.py' -o -name '*.pl' 2>/dev/null | head -10")
+                    if interesting:
+                        print_finding("LOW", f"Scripts found in {temp_dir}",
+                                    interesting)
+
+        # Coredumps
+        print(f"\n{Colors.CYAN}[*] Checking for coredumps...{Colors.END}")
+        cores = run_cmd("find /var /tmp -name 'core' -o -name 'core.*' 2>/dev/null | head -10", timeout=20)
+        if cores:
+            print_finding("MEDIUM", "Coredump files found",
+                        cores,
+                        "May contain sensitive data from crashed processes")
+
+        # PHP sessions
+        php_sessions = run_cmd("find /var/lib/php* -name 'sess_*' 2>/dev/null | head -10", timeout=15)
+        if php_sessions:
+            print_finding("MEDIUM", "PHP session files accessible",
+                        "Session files may contain user data")
 
         return self.results
 
@@ -2209,10 +2481,118 @@ class ExploitMatcher:
         self.matched_exploits.extend(matched)
         return matched
 
-    def match_sudo_exploits(self, sudo_version_string):
+    def match_sudo_exploits(self, sudo_version_string, sudoers_content=""):
         """Match sudo version against exploit database"""
-        # TODO: Implement sudo version matching
-        pass
+        print_header("SUDO EXPLOIT SUGGESTIONS")
+
+        # Parse sudo version from output like "Sudo version 1.9.13p2"
+        import re
+        version_match = re.search(r'version\s+(\d+\.\d+\.\d+[a-z]?\d*)', sudo_version_string, re.IGNORECASE)
+
+        if not version_match:
+            print(f"{Colors.YELLOW}[!] Could not parse sudo version{Colors.END}")
+            return []
+
+        sudo_version = version_match.group(1)
+        print(f"{Colors.BOLD}Detected Sudo Version:{Colors.END} {sudo_version}\n")
+
+        if not self.sudo_db or 'exploits' not in self.sudo_db:
+            print(f"{Colors.YELLOW}[!] Sudo exploit database not loaded{Colors.END}")
+            return []
+
+        matched = []
+        for exploit in self.sudo_db['exploits']:
+            # Check version range
+            if 'version_min' in exploit and 'version_max' in exploit:
+                # Compare versions (simplified comparison)
+                if compare_versions(sudo_version, exploit['version_min']) >= 0 and \
+                   compare_versions(sudo_version, exploit['version_max']) <= 0:
+                    matched.append(exploit)
+                    severity = exploit.get('severity', 'medium').upper()
+                    print_finding(severity,
+                                f"{exploit['name']} ({exploit.get('cve', 'N/A')})",
+                                f"{exploit['description']}\n  Version range: {exploit['version_min']} - {exploit['version_max']}",
+                                exploit.get('exploit_url', ''))
+            else:
+                # Check for config-based exploits (LD_PRELOAD, NOPASSWD, etc.)
+                if exploit.get('cve') == 'N/A' and sudoers_content:
+                    # These are configuration issues, check separately
+                    pass
+
+        # Check for dangerous sudo configurations
+        if sudoers_content and 'dangerous_sudo_configs' in self.sudo_db:
+            for config in self.sudo_db['dangerous_sudo_configs']:
+                pattern = config['pattern']
+                if re.search(pattern, sudoers_content, re.MULTILINE):
+                    severity = config.get('severity', 'medium').upper()
+                    print_finding(severity,
+                                f"Dangerous sudo configuration: {config['description']}",
+                                f"Pattern detected: {pattern}\n  Exploit: {config.get('exploit', 'N/A')}",
+                                "Check sudoers file")
+
+        if not matched:
+            print(f"{Colors.GREEN}[✓] No known sudo exploits found for this version{Colors.END}")
+
+        self.matched_exploits.extend(matched)
+        return matched
+
+    def match_capability_exploits(self, capabilities_dict):
+        """Match capabilities against exploit database"""
+        print_header("CAPABILITY EXPLOIT SUGGESTIONS")
+
+        # Load capabilities database
+        cap_db = json.loads(CAPABILITIES_DB) if CAPABILITIES_DB != "{DATABASE_WILL_BE_EMBEDDED_HERE}" else {}
+
+        if not cap_db or 'capabilities' not in cap_db:
+            print(f"{Colors.YELLOW}[!] Capabilities database not loaded{Colors.END}")
+            return []
+
+        matched = []
+
+        # capabilities_dict format: {'/path/to/binary': ['CAP_SETUID', 'CAP_NET_RAW', ...]}
+        for binary_path, caps in capabilities_dict.items():
+            binary_name = binary_path.split('/')[-1]
+
+            for cap in caps:
+                # Strip the =ep suffix if present (e.g., "CAP_SETUID=ep" -> "CAP_SETUID")
+                cap_clean = cap.split('=')[0].strip()
+
+                if cap_clean in cap_db['capabilities']:
+                    cap_info = cap_db['capabilities'][cap_clean]
+                    severity = cap_info.get('severity', 'medium').upper()
+
+                    exploit_hint = cap_info.get('exploit', 'No specific exploit')
+
+                    # Check if there's a specific exploitation template for this binary+capability combo
+                    template_key = f"{cap_clean}_{binary_name}"
+                    if 'exploitation_templates' in cap_db and template_key in cap_db['exploitation_templates']:
+                        template = cap_db['exploitation_templates'][template_key]
+                        exploit_hint = template['exploit']
+
+                    print_finding(severity,
+                                f"{cap_clean} on {binary_path}",
+                                f"{cap_info['description']}\n  Impact: {cap_info['impact']}",
+                                exploit_hint)
+
+                    matched.append({'capability': cap_clean, 'binary': binary_path, 'info': cap_info})
+
+        # Check for dangerous capability combinations
+        if 'capability_combinations' in cap_db:
+            for combo in cap_db['capability_combinations']:
+                # Check if any single binary has this combination
+                for binary_path, caps in capabilities_dict.items():
+                    caps_clean = [c.split('=')[0].strip() for c in caps]
+                    if all(req_cap in caps_clean for req_cap in combo['caps']):
+                        severity = combo.get('severity', 'critical').upper()
+                        print_finding(severity,
+                                    f"Dangerous capability combination on {binary_path}",
+                                    f"{combo['description']}\n  Capabilities: {', '.join(combo['caps'])}",
+                                    combo.get('impact', ''))
+
+        if not matched:
+            print(f"{Colors.GREEN}[✓] No exploitable capabilities found{Colors.END}")
+
+        return matched
 
 
 # ============================================================================
@@ -2279,6 +2659,7 @@ def main():
     all_results.update(file_enum.find_suid_files())
     all_results.update(file_enum.find_capabilities())
     all_results.update(file_enum.find_writable_files())
+    all_results.update(file_enum.check_nfs_and_mounts())
 
     # Phase 4: Network enumeration
     net_enum = NetworkEnumerator()
@@ -2309,12 +2690,39 @@ def main():
     env_enum = EnvironmentEnumerator()
     all_results.update(env_enum.enumerate_environment())
 
-    # Phase 11: Exploit matching
+    # Phase 11: Legacy authentication checks
+    legacy_auth = LegacyAuthEnumerator()
+    all_results.update(legacy_auth.check_legacy_auth())
+
+    # Phase 12: Log and mail file enumeration
+    log_mail = LogAndMailEnumerator()
+    all_results.update(log_mail.check_logs_and_mail())
+
+    # Phase 13: Additional software detection
+    additional_sw = AdditionalSoftwareEnumerator()
+    all_results.update(additional_sw.check_additional_software())
+
+    # Phase 14: Temporary files and cache analysis
+    temp_cache = TempAndCacheEnumerator()
+    all_results.update(temp_cache.check_temp_and_cache())
+
+    # Phase 15: Exploit matching
     exploit_matcher = ExploitMatcher(all_results)
+
+    # Match kernel exploits
     if 'kernel' in all_results:
         exploit_matcher.match_kernel_exploits(all_results['kernel'])
 
-    # Phase 12: Generate report
+    # Match sudo exploits
+    if 'sudo_version' in all_results:
+        sudoers_content = all_results.get('sudoers_content', '')
+        exploit_matcher.match_sudo_exploits(all_results['sudo_version'], sudoers_content)
+
+    # Match capability exploits
+    if 'capabilities' in all_results:
+        exploit_matcher.match_capability_exploits(all_results['capabilities'])
+
+    # Phase 16: Generate report
     reporter = Reporter(all_results)
     reporter.generate_summary()
 
