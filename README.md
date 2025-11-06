@@ -30,35 +30,35 @@ Escal8r is a **Linux privilege escalation enumeration tool** designed for penetr
 │                  (96KB, Single Executable)                  │
 ├─────────────────────────────────────────────────────────────┤
 │                                                             │
-│  ┌──────────────────────────────────────────────────────┐  │
-│  │           EMBEDDED JSON DATABASES (52KB)             │  │
-│  ├──────────────────────────────────────────────────────┤  │
-│  │  • data_gtfobins.json     - 100+ exploitable bins   │  │
-│  │  • data_kernel_exploits   - 24 kernel CVEs          │  │
-│  │  • data_sudo_exploits     - 10+ sudo vulnerabilities│  │
-│  │  • data_capabilities.json - 23 Linux capabilities   │  │
-│  └──────────────────────────────────────────────────────┘  │
+│  ┌──────────────────────────────────────────────────────┐   │
+│  │           EMBEDDED JSON DATABASES (52KB)             │   │
+│  ├──────────────────────────────────────────────────────┤   │
+│  │  • data_gtfobins.json     - 100+ exploitable bins    │   │
+│  │  • data_kernel_exploits   - 24 kernel CVEs           │   │
+│  │  • data_sudo_exploits     - 10+ sudo vulnerabilities │   │
+│  │  • data_capabilities.json - 23 Linux capabilities    │   │
+│  └──────────────────────────────────────────────────────┘   │
 │                          ↓                                  │
-│  ┌──────────────────────────────────────────────────────┐  │
-│  │        16 ENUMERATION CLASSES (139+ checks)          │  │
-│  ├──────────────────────────────────────────────────────┤  │
-│  │  SystemEnumerator         - Kernel, OS, security     │  │
-│  │  UserEnumerator           - Users, groups, sudo      │  │
-│  │  FileEnumerator           - SUID/SGID, capabilities  │  │
-│  │  NetworkEnumerator        - Interfaces, ports        │  │
-│  │  ProcessEnumerator        - Processes, cron, timers  │  │
-│  │  ContainerEnumerator      - Docker, LXD, K8s         │  │
-│  │  CloudEnumerator          - AWS, GCP, Azure          │  │
-│  │  SoftwareEnumerator       - Compilers, databases     │  │
-│  │  CredentialHunter         - SSH keys, API keys       │  │
-│  │  EnvironmentEnumerator    - PATH, LD_PRELOAD         │  │
-│  │  LegacyAuthEnumerator     - .rhosts, hosts.equiv     │  │
-│  │  LogAndMailEnumerator     - Log/mail access          │  │
-│  │  AdditionalSoftwareEnum   - Splunk, Jenkins, Log4j   │  │
-│  │  TempAndCacheEnumerator   - /tmp, coredumps          │  │
-│  │  ExploitMatcher           - CVE matching engine      │  │
-│  │  Reporter                 - Summary generator        │  │
-│  └──────────────────────────────────────────────────────┘  │
+│  ┌──────────────────────────────────────────────────────┐   │
+│  │        16 ENUMERATION CLASSES (139+ checks)          │   │
+│  ├──────────────────────────────────────────────────────┤   │
+│  │  SystemEnumerator         - Kernel, OS, security     │   │
+│  │  UserEnumerator           - Users, groups, sudo      │   │
+│  │  FileEnumerator           - SUID/SGID, capabilities  │   │
+│  │  NetworkEnumerator        - Interfaces, ports        │   │
+│  │  ProcessEnumerator        - Processes, cron, timers  │   │
+│  │  ContainerEnumerator      - Docker, LXD, K8s         │   │
+│  │  CloudEnumerator          - AWS, GCP, Azure          │   │
+│  │  SoftwareEnumerator       - Compilers, databases     │   │
+│  │  CredentialHunter         - SSH keys, API keys       │   │
+│  │  EnvironmentEnumerator    - PATH, LD_PRELOAD         │   │
+│  │  LegacyAuthEnumerator     - .rhosts, hosts.equiv     │   │
+│  │  LogAndMailEnumerator     - Log/mail access          │   │
+│  │  AdditionalSoftwareEnum   - Splunk, Jenkins, Log4j   │   │
+│  │  TempAndCacheEnumerator   - /tmp, coredumps          │   │
+│  │  ExploitMatcher           - CVE matching engine      │   │
+│  │  Reporter                 - Summary generator        │   │
+│  └──────────────────────────────────────────────────────┘   │
 └─────────────────────────────────────────────────────────────┘
 ```
 
